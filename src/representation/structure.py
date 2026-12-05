@@ -57,6 +57,28 @@ def meaningful_change(previous: dict[str, dict], current: dict[str, dict]) -> bo
     return without_focus(previous) != without_focus(current)
 
 
+def page_metadata(snapshot: BrowserSnapshot) -> dict:
+    """
+    Build the page header that every observation mode sends before its page representation.
+
+    Params:
+        snapshot: The browser state being observed.
+
+    Returns:
+        A new dict of version, document, tab, URL, title, viewport, tabs and warnings, in a fixed key order.
+    """
+    return {
+        "observation_version": snapshot.version,
+        "document_id": snapshot.document_id,
+        "tab_id": snapshot.tab_id,
+        "url": snapshot.url,
+        "title": snapshot.title,
+        "viewport": snapshot.viewport,
+        "tabs": snapshot.tabs,
+        "warnings": snapshot.warnings,
+    }
+
+
 def page_key(snapshot: BrowserSnapshot) -> tuple:
     return (
         snapshot.tab_id,

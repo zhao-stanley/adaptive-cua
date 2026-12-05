@@ -18,6 +18,7 @@ import re
 
 from src.browser.models import BrowserSnapshot
 from src.representation.observations import AdaptiveObservations, PreparedObservation
+from src.representation.structure import page_metadata
 from src.representation.visual import screenshot_image
 
 FIXED_MODES = ("screenshot", "ax_tree", "dom", "combined")
@@ -184,14 +185,7 @@ class FixedObservations:
 
     def prepare(self, snapshot: BrowserSnapshot, **_ignored) -> PreparedObservation:
         data = {
-            "observation_version": snapshot.version,
-            "document_id": snapshot.document_id,
-            "tab_id": snapshot.tab_id,
-            "url": snapshot.url,
-            "title": snapshot.title,
-            "viewport": snapshot.viewport,
-            "tabs": snapshot.tabs,
-            "warnings": snapshot.warnings,
+            **page_metadata(snapshot),
             "level": self.mode,
             "reasons": ["fixed_representation"],
         }

@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 from src.browser.models import BrowserSnapshot
 from src.policy.adaptive import AdaptivePolicy
-from src.representation.structure import diff, meaningful_change, page_key, visible_structure
+from src.representation.structure import diff, meaningful_change, page_key, page_metadata, visible_structure
 from src.representation.visual import (
     changed_pixels,
     inspection_region,
@@ -132,22 +132,21 @@ class AdaptiveObservations:
             if send:
                 images.append(visual.png)
         full_structure = decision.full_structure or self.mode == "full"
+        if images and full_image:
+            level = "screenshot"
+        elif images:
+            level = "crops"
+        elif full_structure:
+            level = "structure"
+        else:
+            level = "changes"
         data = {
-            "observation_version": snapshot.version,
-            "document_id": snapshot.document_id,
-            "tab_id": snapshot.tab_id,
-            "url": snapshot.url,
-            "title": snapshot.title,
-            "viewport": snapshot.viewport,
-            "tabs": snapshot.tabs,
-            "warnings": snapshot.warnings,
+            **page_metadata(snapshot),
             "structure_mode": "full" if full_structure else "delta",
             "base_version": None if full_structure else self.previous.version,
             "visuals": descriptors,
             "removed_visuals": sorted(set(self.visual_sources) - set(next_sources)),
-            "level": ("screenshot" if full_image else "crops")
-            if images
-            else ("structure" if full_structure else "changes"),
+            "level": level,
             "reasons": reasons or ["routine_update"],
         }
         if full_structure:

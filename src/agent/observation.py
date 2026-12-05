@@ -4,20 +4,13 @@ import base64
 import json
 
 from src.browser.models import BrowserSnapshot
-from src.representation.structure import visible_structure
+from src.representation.structure import page_metadata, visible_structure
 
 
 def observation_data(snapshot: BrowserSnapshot) -> dict:
     return {
-        "observation_version": snapshot.version,
-        "tab_id": snapshot.tab_id,
-        "url": snapshot.url,
-        "title": snapshot.title,
-        "viewport": snapshot.viewport,
-        "tabs": snapshot.tabs,
+        **page_metadata(snapshot),
         "elements": list(visible_structure(snapshot, compact=False).values()),
-        "document_id": snapshot.document_id,
-        "warnings": snapshot.warnings,
     }
 
 

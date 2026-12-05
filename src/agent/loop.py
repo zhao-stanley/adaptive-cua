@@ -20,6 +20,41 @@ class AgentOutcome:
     message: str
 
 
+def interrupted_output(call_id: str, error: str) -> dict:
+    """
+    Build the tool result that closes a call whose execution was cut short.
+
+    Params:
+        call_id: ID of the model's function call.
+        error: Message telling the model what to do next.
+
+    Returns:
+        A function_call_output history item marking the outcome as unknown.
+    """
+    output = {"status": "interrupted", "executed": None, "error": error}
+    return {"type": "function_call_output", "call_id": call_id, "output": json.dumps(output)}
+
+
+def response_text(outputs: list[dict]) -> str:
+    """
+    Join the user-facing text of a model response.
+
+    Params:
+        outputs: The response's output items.
+
+    Returns:
+        Every output_text part of every message item, separated by newlines.
+    """
+    parts = []
+    for item in outputs:
+        if item.get("type") != "message":
+            continue
+        for part in item.get("content", []):
+            if part.get("type") == "output_text":
+                parts.append(part["text"])
+    return "\n".join(parts)
+
+
 class Agent:
     def __init__(self, session: BrowserSession, model, config: AgentConfig):
         self.session = session
@@ -45,26 +80,34 @@ class Agent:
         finally:
             self.trace.close()
 
+    def _unanswered_calls(self) -> list[dict]:
+        """
+        Find function calls in history that have no matching output yet.
+
+        Returns:
+            The unanswered function_call items, in history order.
+        """
+        answered = {item["call_id"] for item in self.history if item.get("type") == "function_call_output"}
+        calls = [item for item in self.history if item.get("type") == "function_call"]
+        return [call for call in calls if call["call_id"] not in answered]
+
+    def _out_of_budget(self, deadline: float) -> bool:
+        """
+        Check whether the task has used up its time or token budget.
+
+        Params:
+            deadline: time.monotonic() value at which the task must stop.
+
+        Returns:
+            True if the deadline has passed or the token limit is reached.
+        """
+        return time.monotonic() >= deadline or self.total_tokens >= self.config.max_tokens
+
     def _repair_pending_calls(self):
         """Keep history valid if interruption happens between response and tool output."""
-        answered = {item["call_id"] for item in self.history if item.get("type") == "function_call_output"}
-        pending = [
-            item for item in self.history if item.get("type") == "function_call" and item["call_id"] not in answered
-        ]
-        for call in pending:
-            self.history.append(
-                {
-                    "type": "function_call_output",
-                    "call_id": call["call_id"],
-                    "output": json.dumps(
-                        {
-                            "status": "interrupted",
-                            "executed": None,
-                            "error": "Observe before continuing; this action must not be automatically replayed.",
-                        }
-                    ),
-                }
-            )
+        for call in self._unanswered_calls():
+            error = "Observe before continuing; this action must not be automatically replayed."
+            self.history.append(interrupted_output(call["call_id"], error))
 
     def _output(
         self, call: dict, data: dict, snapshot=None, *, action=None, arguments=None, requested="auto", region=None
@@ -102,18 +145,22 @@ class Agent:
             return AgentOutcome(args["status"], args["message"])
         emit(f"[action] {name}")
         started = time.monotonic()
-        requested = args["detail"] if name == "request_observation" else ("full" if name == "observe" else "auto")
-        result = (
-            self.session.tools.fill_form(
+        if name == "request_observation":
+            requested = args["detail"]
+        elif name == "observe":
+            requested = "full"
+        else:
+            requested = "auto"
+        if name == "fill_form":
+            result = self.session.tools.fill_form(
                 **args,
                 deadline=self.deadline,
                 emit_step=lambda data: self.trace.event("batch_action", call_id=call["call_id"], **data),
             )
-            if name == "fill_form"
-            else self.session.tools.execute("observe")
-            if name in {"request_observation", "inspect_region"}
-            else self.session.tools.execute(name, **args)
-        )
+        elif name in {"request_observation", "inspect_region"}:
+            result = self.session.tools.execute("observe")
+        else:
+            result = self.session.tools.execute(name, **args)
         if result.observation is None:
             # Supply a fresh view for recovery, without repeating the failed action.
             refreshed = self.session.tools.execute("observe")
@@ -149,8 +196,7 @@ class Agent:
         threshold = self.config.compact_after_tokens
         if not threshold or self.compaction_disabled or self.context_tokens < max(threshold, self.compaction_floor):
             return
-        answered = {item["call_id"] for item in self.history if item.get("type") == "function_call_output"}
-        if any(item.get("type") == "function_call" and item["call_id"] not in answered for item in self.history):
+        if self._unanswered_calls():
             raise ModelError("Cannot compact history with unanswered tool calls.")
         emit("[memory] Compacting task history")
         started = time.monotonic()
@@ -212,15 +258,14 @@ class Agent:
             }
         )
         for step in range(1, self.config.max_steps + 1):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or self.total_tokens >= self.config.max_tokens:
+            if self._out_of_budget(deadline):
                 return AgentOutcome(
                     "limit", "Execution limit reached. Browser remains open; inspect it before continuing."
                 )
             self._compact_if_needed(deadline, emit)
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or self.total_tokens >= self.config.max_tokens:
+            if self._out_of_budget(deadline):
                 return AgentOutcome("limit", "Execution limit reached during compaction. Browser remains open.")
+            remaining = deadline - time.monotonic()
             emit(f"[model] Step {step}/{self.config.max_steps}")
             started = time.monotonic()
             response = self.model.respond(
@@ -242,13 +287,7 @@ class Agent:
             )
             outputs = response.get("output", [])
             calls = [item for item in outputs if item.get("type") == "function_call"]
-            text = "\n".join(
-                part["text"]
-                for item in outputs
-                if item.get("type") == "message"
-                for part in item.get("content", [])
-                if part.get("type") == "output_text"
-            )
+            text = response_text(outputs)
             self.trace.event(
                 "response",
                 response_id=response.get("id"),
@@ -281,7 +320,7 @@ class Agent:
                     )
                 continue
             call = calls[0]
-            if time.monotonic() >= deadline or self.total_tokens >= self.config.max_tokens:
+            if self._out_of_budget(deadline):
                 self._output(call, {"status": "cancelled", "error": "Execution limit reached.", "executed": False})
                 return AgentOutcome("limit", "Execution limit reached before the next action. Browser remains open.")
             history_size = len(self.history)
@@ -290,19 +329,8 @@ class Agent:
             except BaseException:
                 # A follow-up must never replay an action or leave an unmatched tool call.
                 if len(self.history) == history_size:
-                    self.history.append(
-                        {
-                            "type": "function_call_output",
-                            "call_id": call["call_id"],
-                            "output": json.dumps(
-                                {
-                                    "status": "interrupted",
-                                    "executed": None,
-                                    "error": "Execution interrupted. Observe before deciding what to do next.",
-                                }
-                            ),
-                        }
-                    )
+                    error = "Execution interrupted. Observe before deciding what to do next."
+                    self.history.append(interrupted_output(call["call_id"], error))
                 raise
             if outcome is not None:
                 return outcome

@@ -9,6 +9,19 @@ from PIL import Image, ImageChops, ImageDraw, ImageStat
 
 from src.browser.models import BrowserSnapshot
 
+# Pixel-change stall signal: ignore tiny changes such as a blinking caret.
+CHANGE_INTENSITY_THRESHOLD = 25
+MIN_CHANGED_PIXELS = 64
+
+# Unexplained-content search: tiles with enough uncovered, varied pixels become crop candidates.
+TILE_SIZE = 32
+MIN_UNCOVERED_PIXELS = 32
+MIN_TILE_VARIANCE = 180
+ELEMENT_PADDING = 4
+MERGE_GAP = 6
+
+MAX_INSPECTION_PIXELS = 4_000_000
+
 
 class ObservationError(ValueError):
     """Capture data cannot be safely turned into a model observation."""
@@ -31,7 +44,7 @@ def box(bounds: dict, width: int, height: int, padding: int = 0):
     return (left, top, right, bottom) if right > left and bottom > top else None
 
 
-def merge_boxes(boxes, gap=6):
+def merge_boxes(boxes, gap=MERGE_GAP):
     merged = []
     for candidate in boxes:
         changed = True
@@ -77,8 +90,8 @@ def changed_pixels(previous: bytes | None, current: Image.Image) -> bool:
         return True
     difference = ImageChops.difference(old, current).convert("L")
     histogram = difference.histogram()
-    # Ignore tiny changes such as a blinking caret; this is a stall signal, not success grading.
-    return sum(histogram[25:]) >= 64
+    # This is a stall signal, not success grading.
+    return sum(histogram[CHANGE_INTENSITY_THRESHOLD:]) >= MIN_CHANGED_PIXELS
 
 
 def visual_candidates(snapshot: BrowserSnapshot, image: Image.Image) -> list[tuple[int, int, int, int]]:
@@ -89,7 +102,7 @@ def visual_candidates(snapshot: BrowserSnapshot, image: Image.Image) -> list[tup
     for element in snapshot.elements:
         if not element.visible:
             continue
-        rect = box(element.bounds, width, height, padding=4)
+        rect = box(element.bounds, width, height, padding=ELEMENT_PADDING)
         if rect is None:
             continue
         visual = (
@@ -115,15 +128,14 @@ def visual_candidates(snapshot: BrowserSnapshot, image: Image.Image) -> list[tup
             if covered:
                 draw.rectangle((covered[0], covered[1], covered[2] - 1, covered[3] - 1), fill=0)
     gray = image.convert("L")
-    tile = 32
-    for y in range(0, height, tile):
-        for x in range(0, width, tile):
-            region = (x, y, min(x + tile, width), min(y + tile, height))
+    for y in range(0, height, TILE_SIZE):
+        for x in range(0, width, TILE_SIZE):
+            region = (x, y, min(x + TILE_SIZE, width), min(y + TILE_SIZE, height))
             mask = uncovered.crop(region)
-            if mask.histogram()[255] < 32:
+            if mask.histogram()[255] < MIN_UNCOVERED_PIXELS:
                 continue
             stats = ImageStat.Stat(gray.crop(region), mask)
-            if stats.var[0] > 180:
+            if stats.var[0] > MIN_TILE_VARIANCE:
                 candidates.append(region)
     return merge_boxes(candidates)
 
@@ -151,6 +163,6 @@ def inspection_region(arguments, viewport):
     if x < 0 or y < 0 or width <= 0 or height <= 0 or x + width > viewport["width"] or y + height > viewport["height"]:
         raise ValueError("Region must be wholly inside the CSS viewport with positive dimensions.")
     region = (math.floor(x), math.floor(y), math.ceil(x + width), math.ceil(y + height))
-    if (region[2] - region[0]) * (region[3] - region[1]) * zoom * zoom > 4_000_000:
+    if (region[2] - region[0]) * (region[3] - region[1]) * zoom * zoom > MAX_INSPECTION_PIXELS:
         raise ValueError("Zoomed region exceeds four million pixels; request a smaller region or zoom.")
     return region

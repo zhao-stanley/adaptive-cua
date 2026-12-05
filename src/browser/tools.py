@@ -5,6 +5,7 @@ reported as visual boundaries; coordinate actions can interact with their pixels
 """
 
 import math
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 from uuid import uuid4
@@ -15,6 +16,9 @@ from src.browser.models import ActionResult, BrowserSnapshot, Element
 from src.browser.session import BrowserSession
 
 GEOMETRY = Path(__file__).with_name("geometry.js").read_text()
+
+# Elements with these tags are captured even without an accessible role or text.
+ALWAYS_CAPTURED_TAGS = {"input", "button", "select", "textarea", "canvas", "iframe", "img", "a", "svg", "video"}
 
 # Required and optional tool arguments. Validate before performing any UI input.
 TOOL_ARGUMENTS = {
@@ -40,6 +44,19 @@ TOOL_ARGUMENTS = {
 
 class TargetError(ValueError):
     pass
+
+
+def ax_states(node: dict) -> dict:
+    """
+    Read an accessibility node's properties as element states.
+
+    Params:
+        node: A CDP accessibility node, or an empty dict when the element has none.
+
+    Returns:
+        A new dict mapping each property name to its value.
+    """
+    return {prop["name"]: prop["value"].get("value") for prop in node.get("properties", [])}
 
 
 class BrowserTools:
@@ -141,6 +158,7 @@ class BrowserTools:
             if not node.get("ignored") and node.get("backendDOMNodeId"):
                 semantic.setdefault(node["backendDOMNodeId"], node)
         elements, targets = [], {}
+        document_id = f"{self._prefix}-{self._tabs[page]}-d{document}"
         nodes = dom["documents"][0]["nodes"]
         for backend, node_type in zip(nodes["backendNodeId"], nodes["nodeType"], strict=True):
             if node_type != 1:
@@ -154,25 +172,10 @@ class BrowserTools:
             node = semantic.get(backend, {})
             role = node.get("role", {}).get("value", "")
             name = node.get("name", {}).get("value", "") or info["name"]
-            if (
-                not role
-                and not info["text"]
-                and info["tag"]
-                not in {
-                    "input",
-                    "button",
-                    "select",
-                    "textarea",
-                    "canvas",
-                    "iframe",
-                    "img",
-                    "a",
-                    "svg",
-                    "video",
-                }
-            ):
+            if not role and not info["text"] and info["tag"] not in ALWAYS_CAPTURED_TAGS:
                 continue
-            element_id = f"{self._prefix}-{self._tabs[page]}-d{document}-e{backend}"
+            # baselines.element_refs parses this format back into backend node IDs.
+            element_id = f"{document_id}-e{backend}"
             element = Element(
                 element_id,
                 info["tag"],
@@ -184,7 +187,7 @@ class BrowserTools:
                 info["enabled"],
                 info["editable"],
                 info["point"],
-                {p["name"]: p["value"].get("value") for p in node.get("properties", [])},
+                ax_states(node),
                 info["text"],
                 info["text_rects"],
                 info["options"],
@@ -197,6 +200,9 @@ class BrowserTools:
             raise TargetError("Page navigated during capture; observe again.")
         self._targets = targets
         self.version += 1
+        warnings = []
+        if len(page.frames) > 1:
+            warnings.append("Frame contents require coordinate actions; element IDs cover the main document only.")
         return BrowserSnapshot(
             self.version,
             self._tabs[page],
@@ -208,10 +214,8 @@ class BrowserTools:
             ax,
             dom,
             tabs,
-            ["Frame contents require coordinate actions; element IDs cover the main document only."]
-            if len(page.frames) > 1
-            else [],
-            document_id=f"{self._prefix}-{self._tabs[page]}-d{document}",
+            warnings,
+            document_id=document_id,
         )
 
     def _target(self, element_id: str):
@@ -239,7 +243,7 @@ class BrowserTools:
         )["nodes"]
         node = next((n for n in nodes if n.get("backendDOMNodeId") == backend and not n.get("ignored")), {})
         name = node.get("name", {}).get("value", "") or info["name"]
-        states = {p["name"]: p["value"].get("value") for p in node.get("properties", []) if p["name"] != "focused"}
+        states = {key: value for key, value in ax_states(node).items() if key != "focused"}
         old_states = {k: v for k, v in previous.states.items() if k != "focused"}
         if (
             name != previous.name
@@ -255,8 +259,6 @@ class BrowserTools:
 
     def fill_form(self, actions, observation_version, *, emit_step=lambda data: None, deadline=None):
         """Fill independent fields against the original snapshot; never silently rebase targets."""
-        import time
-
         steps = []
         attempted = False
         try:
@@ -316,7 +318,7 @@ class BrowserTools:
                 "batch_stopped", error=str(exc), executed=None if attempted else bool(steps), steps=steps
             )
 
-    def _point(self, x, y):
+    def _check_in_viewport(self, x, y):
         viewport = self.page.viewport_size
         if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in (x, y)):
             raise ValueError("Coordinates must be finite numbers.")
@@ -378,13 +380,13 @@ class BrowserTools:
                     raise TargetError("No enabled option with that value or label.")
                 return selected
         elif name == "click_at":
-            self._point(args["x"], args["y"])
+            self._check_in_viewport(args["x"], args["y"])
             page.mouse.click(args["x"], args["y"])
         elif name == "type_keys":
             page.keyboard.type(args["text"])
         elif name == "drag_at":
-            self._point(args["x"], args["y"])
-            self._point(args["target_x"], args["target_y"])
+            self._check_in_viewport(args["x"], args["y"])
+            self._check_in_viewport(args["target_x"], args["target_y"])
             page.mouse.move(args["x"], args["y"])
             page.mouse.down()
             try:

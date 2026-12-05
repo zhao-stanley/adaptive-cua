@@ -3,12 +3,17 @@
 import json
 from dataclasses import dataclass
 
+# Actions that only read the page, so they never count toward failures or stalls.
+READ_ONLY_ACTIONS = {"observe", "list_tabs", "request_observation", "inspect_region"}
+# Actions that should visibly change the page; no change afterwards counts as a stall.
+EFFECT_ACTIONS = {"click", "type_text", "select_option", "drag"}
+
 
 @dataclass(frozen=True)
 class Decision:
     full_structure: bool
     screenshot: bool
-    reasons: list[str]
+    reasons: tuple[str, ...]
 
 
 class AdaptivePolicy:
@@ -22,7 +27,8 @@ class AdaptivePolicy:
     ) -> Decision:
         reasons = []
         if reset:
-            self.failures = self.stalls = 0
+            self.failures = 0
+            self.stalls = 0
             self.last_action = None
             reasons.append("new_observation_baseline")
         full = reset or checkpoint or requested in {"full", "screenshot"}
@@ -38,28 +44,19 @@ class AdaptivePolicy:
             if self.failures >= 2:
                 screenshot = True
                 reasons.append("repeated_action_errors")
-        elif action and action not in {"observe", "list_tabs", "request_observation", "inspect_region"}:
+        elif action and action not in READ_ONLY_ACTIONS:
             self.failures = 0
             target = previous_structure.get(arguments.get("element_id"), {})
             expected_noop = (
-                action == "click"
-                and target.get("editable", False)
-                or action == "type_text"
-                and target.get("value") == arguments.get("text")
-                or action == "select_option"
-                and target.get("value") == arguments.get("value")
+                (action == "click" and target.get("editable", False))
+                or (action == "type_text" and target.get("value") == arguments.get("text"))
+                or (action == "select_option" and target.get("value") == arguments.get("value"))
             )
             signature = (
                 action,
                 json.dumps({k: v for k, v in arguments.items() if k != "observation_version"}, sort_keys=True),
             )
-            if (
-                not reset
-                and not changed
-                and not visual_changed
-                and not expected_noop
-                and action in {"click", "type_text", "select_option", "drag"}
-            ):
+            if not reset and not changed and not visual_changed and not expected_noop and action in EFFECT_ACTIONS:
                 self.stalls = self.stalls + 1 if signature == self.last_action else 1
                 full = True
                 reasons.append("no_observed_effect")
@@ -69,4 +66,4 @@ class AdaptivePolicy:
             else:
                 self.stalls = 0
             self.last_action = signature
-        return Decision(full, screenshot, reasons)
+        return Decision(full, screenshot, tuple(reasons))
