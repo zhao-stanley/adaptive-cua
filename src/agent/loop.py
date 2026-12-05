@@ -10,7 +10,7 @@ from src.agent.model import ModelError, OpenAIModel
 from src.agent.tools import parse_arguments
 from src.browser.session import BrowserSession
 from src.ops.trace import RunTrace
-from src.representation.observations import AdaptiveObservations
+from src.representation.baselines import create_observations
 from src.representation.visual import ObservationError, inspection_region
 
 
@@ -32,8 +32,8 @@ class Agent:
         self.compaction_rebase_pending = False
         self.deadline = None
         self.compaction_disabled = False
-        self.observations = AdaptiveObservations(
-            mode=config.observation_mode,
+        self.observations = create_observations(
+            config.observation_mode,
             full_refresh_interval=config.full_refresh_interval,
         )
         self.trace = RunTrace(config.trace_dir)
@@ -89,7 +89,7 @@ class Agent:
 
     def _dispatch(self, call: dict, emit: Callable[[str], None]) -> AgentOutcome | None:
         try:
-            args = parse_arguments(call["name"], call["arguments"])
+            args = parse_arguments(call["name"], call["arguments"], self.config.observation_mode)
         except (ValueError, TypeError) as exc:
             self._output(call, {"status": "invalid_arguments", "error": str(exc), "executed": False})
             return None

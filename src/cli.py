@@ -8,7 +8,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from playwright.sync_api import Error as PlaywrightError
 
-from src.agent.config import AgentConfig, ConfigurationError
+from src.agent.config import OBSERVATION_MODES, AgentConfig, ConfigurationError
 from src.agent.loop import Agent, create_agent
 from src.browser.session import BrowserSession
 
@@ -112,13 +112,19 @@ def main() -> int:
     load_dotenv(Path.cwd() / ".env", override=False)
     parser = argparse.ArgumentParser(description="Chat with an OpenAI model controlling an isolated browser.")
     parser.add_argument("--headless", action="store_true", help="Run Chromium without a visible window.")
+    parser.add_argument(
+        "--mode",
+        choices=OBSERVATION_MODES,
+        default="adaptive",
+        help="What the model observes each step (default: adaptive).",
+    )
     args = parser.parse_args()
     try:
         return run_chat(
             BrowserSession(headless=args.headless),
             agent_factory=lambda session: create_agent(
                 session,
-                AgentConfig(),
+                AgentConfig(observation_mode=args.mode),
             ),
         )
     except PlaywrightError as exc:

@@ -9,6 +9,12 @@ class ConfigurationError(ValueError):
     pass
 
 
+# adaptive: the representation layer. full: the same compact structure plus a screenshot every step.
+# The rest are the fixed baselines of report section 4.1: screenshot only, accessibility tree only,
+# raw DOM only, and combined (raw DOM, accessibility tree and screenshot every step).
+OBSERVATION_MODES = ("adaptive", "full", "screenshot", "ax_tree", "dom", "combined")
+
+
 @dataclass(frozen=True)
 class AgentConfig:
     """Edit these defaults to change the model and agent limits. Only OPENAI_API_KEY comes from the environment."""
@@ -27,8 +33,8 @@ class AgentConfig:
     def __post_init__(self):
         if type(self.compact_after_tokens) is not int or self.compact_after_tokens < 0:
             raise ConfigurationError("compact_after_tokens must be a nonnegative integer (0 disables compaction).")
-        if self.observation_mode not in {"adaptive", "full"}:
-            raise ConfigurationError("observation_mode must be adaptive or full.")
+        if self.observation_mode not in OBSERVATION_MODES:
+            raise ConfigurationError(f"observation_mode must be one of {', '.join(OBSERVATION_MODES)}.")
         if type(self.full_refresh_interval) is not int or self.full_refresh_interval < 0:
             raise ConfigurationError("full_refresh_interval must be a nonnegative integer (0 disables refreshes).")
         if not self.model.strip():

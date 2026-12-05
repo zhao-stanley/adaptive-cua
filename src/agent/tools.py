@@ -1,7 +1,9 @@
 """Strict OpenAI function schemas and local argument validation."""
 
 import json
+from functools import cache
 
+from src.agent.config import OBSERVATION_MODES
 from src.browser.tools import TOOL_ARGUMENTS
 
 DESCRIPTIONS = {
@@ -19,8 +21,26 @@ DESCRIPTIONS = {
     "new_tab": "Open a new tab, optionally at a URL, and activate it.",
     "switch_tab": "Activate a tab by its ID from the tabs list.",
     "close_tab": "Close the active tab; the last tab cannot be closed this way.",
+    "type_keys": "Type text at the current keyboard focus; click the field first. Appends to existing text.",
+    "drag_at": "Drag from one viewport CSS coordinate to another.",
 }
 READ_ONLY = {"observe", "list_tabs"}
+
+# Tools offered in each observation mode. Element tools need element IDs; coordinate tools need
+# a screenshot; detail tools only make sense when the layer can vary what it sends.
+_COMMON = {"observe", "list_tabs", "navigate", "back", "press_key", "scroll", "new_tab", "switch_tab", "close_tab"}
+_COMMON |= {"ask_user", "finish"}
+_ELEMENT = {"click", "type_text", "select_option", "drag", "fill_form"}
+_DETAIL = {"request_observation", "inspect_region"}
+MODE_TOOLS = {
+    "adaptive": _COMMON | _ELEMENT | _DETAIL | {"click_at"},
+    "full": _COMMON | _ELEMENT | _DETAIL | {"click_at"},
+    "combined": _COMMON | _ELEMENT | {"click_at"},
+    "ax_tree": _COMMON | _ELEMENT,
+    "dom": _COMMON | _ELEMENT,
+    "screenshot": _COMMON | {"click_at", "type_keys", "drag_at"},
+}
+assert set(MODE_TOOLS) == set(OBSERVATION_MODES)
 
 
 def function_schema(name, description, properties):
@@ -38,7 +58,7 @@ def function_schema(name, description, properties):
     }
 
 
-def build_schemas():
+def build_schemas(mode: str = "adaptive") -> list[dict]:
     schemas = []
     for name, (required, optional) in TOOL_ARGUMENTS.items():
         properties = {}
@@ -47,6 +67,8 @@ def build_schemas():
             properties[key] = {"type": [json_type, "null"] if key in optional else json_type}
         if name == "scroll":
             properties["direction"]["enum"] = ["up", "down", "left", "right"]
+            if "click" not in MODE_TOOLS[mode]:
+                del properties["element_id"]
         if name not in READ_ONLY:
             properties["observation_version"] = {
                 "type": "integer",
@@ -113,18 +135,23 @@ def build_schemas():
             },
         )
     )
-    return schemas
+    return [schema for schema in schemas if schema["name"] in MODE_TOOLS[mode]]
 
 
-TOOL_SCHEMAS = build_schemas()
-SCHEMAS_BY_NAME = {schema["name"]: schema["parameters"] for schema in TOOL_SCHEMAS}
+@cache
+def schemas_for(mode: str) -> tuple[dict, ...]:
+    return tuple(build_schemas(mode))
 
 
-def parse_arguments(name: str, arguments: str) -> dict:
-    if name not in SCHEMAS_BY_NAME:
+TOOL_SCHEMAS = list(schemas_for("adaptive"))
+
+
+def parse_arguments(name: str, arguments: str, mode: str = "adaptive") -> dict:
+    schemas = {schema["name"]: schema["parameters"] for schema in schemas_for(mode)}
+    if name not in schemas:
         raise ValueError(f"Unknown tool: {name}")
     values = json.loads(arguments)
-    schema = SCHEMAS_BY_NAME[name]
+    schema = schemas[name]
     if not isinstance(values, dict) or set(values) != set(schema["properties"]):
         raise ValueError("Arguments must match the tool schema, including nullable optional fields.")
     for key, value in values.items():

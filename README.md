@@ -21,7 +21,7 @@ uv run serve src/eval/demo/index.html
 Start the agent in another:
 
 ```bash
-uv run adaptive-cua              # add --headless to hide the browser window
+uv run adaptive-cua              # add --headless to hide the browser window, --mode to pick a baseline
 ```
 
 Example task prompt: 
@@ -42,7 +42,7 @@ The loop ends when the model calls `finish` (`completed` or `blocked`), calls `a
 
 ### Tools
 
-Browser tools: `observe`, `list_tabs`, `navigate`, `back`, `click`, `type_text`, `select_option`, `press_key`, `scroll`, `click_at`, `drag`, `new_tab`, `switch_tab`, `close_tab`.
+Browser tools: `observe`, `list_tabs`, `navigate`, `back`, `click`, `type_text`, `select_option`, `press_key`, `scroll`, `click_at`, `drag`, `new_tab`, `switch_tab`, `close_tab`. The screenshot baseline also has `type_keys` (type at the keyboard focus) and `drag_at` (drag between coordinates). `select_option` matches an option's value, then its visible label.
 
 Agent tools:
 
@@ -63,6 +63,28 @@ Each step starts from one browser snapshot: URL, title, tabs, visible elements (
 - **Visuals** (`visual.py`): pixels the DOM does not explain (canvas, iframe, video, unlabeled icons, drawn regions) are sent as cropped images. Crops carry bounds so the model can map them to click coordinates. Unchanged crops are not resent. If there are more than four crops or they cover over half the viewport, a full screenshot is sent instead.
 - **Assembly** (`observations.py`): combines structure and visuals into one JSON text block plus 0–4 images. The `level` field says what was sent (`structure`, `changes`, `crops`, or `screenshot`), and `reasons` says why.
 
+### Observation modes
+
+`--mode` (or `AgentConfig.observation_mode`) sets what the model observes. The four fixed baselines from the report's §4.1 are built in `src/representation/baselines.py` from the same browser snapshot as the adaptive layer. They send their full representation every step, with no deltas, filtering, or escalation.
+
+| Mode         | Each observation                                                                 | Targeting               |
+| ------------ | -------------------------------------------------------------------------------- | ----------------------- |
+| `adaptive`   | The representation layer (default)                                               | Element IDs, coordinates |
+| `full`       | Compact visible structure plus a screenshot every step                           | Element IDs, coordinates |
+| `screenshot` | Viewport screenshot only                                                         | Coordinates only        |
+| `ax_tree`    | Accessibility tree as an indented outline, `[ref=ID]` on targetable nodes        | Element IDs only        |
+| `dom`        | DOM serialized as HTML, `data-ref` on targetable elements                        | Element IDs only        |
+| `combined`   | DOM, accessibility tree, and screenshot                                          | Element IDs, coordinates |
+
+All modes share a JSON header with the URL, title, tabs, viewport, and warnings. Each mode gets only the tools its observations support. `request_observation` and `inspect_region` are offered only in `adaptive` and `full`. Baselines have their own system prompt describing their observations; `adaptive` and `full` keep the original prompt.
+
+Light cleanup in the raw forms:
+
+- DOM: removes scripts, styles, comments, and pseudo-elements; truncates attribute values over 200 characters; shows live `value`, `checked`, and `selected`; never includes password values. Hidden and offscreen content stays.
+- Accessibility tree: flattens ignored nodes and unnamed `generic` wrappers; drops `InlineTextBox` and `StaticText` that repeats its parent's name.
+
+Snapshots from any run can be re-rendered in every mode offline with `create_observations(mode).prepare(snapshot)`.
+
 ### Policy
 
 `src/policy/adaptive.py` chooses the detail level with deterministic rules and no extra model calls. It starts with the cheapest option and escalates on these signals:
@@ -80,7 +102,7 @@ Focusing a field, typing a value it already holds, and key presses are not count
 
 ### Memory
 
-History keeps tool calls, results, and reasoning. When the last reported context size reaches `compact_after_tokens`, the agent compacts it with OpenAI Responses compaction between tool calls. It then supplies a fresh full structure and only the images currently needed, and resets delta and image references. Compaction tokens count toward the task budget.
+History keeps tool calls, results, and reasoning. When the last reported context size reaches `compact_after_tokens`, the agent compacts it with   between tool calls. It then supplies a fresh full structure and only the images currently needed, and resets delta and image references. Compaction tokens count toward the task budget.
 
 Memory lasts only for the current session and does not persist across different task runs.
 
@@ -93,6 +115,7 @@ Each task writes a folder `runs/<timestamp>-<id>/` and logs to `runs/runs.sqlite
 | `events.jsonl`      | Every event: messages, tool calls and results, usage, timing, observations |
 | `observation-N.png` | Full screenshot captured at step N                                         |
 | `sent-N-K.png`      | Crops or screenshots actually sent to the model                            |
+| `snapshot-N.json.gz` | Complete browser state at step N, for offline replay (see below)          |
 | `runs` table        | Run ID, timestamps, model, observation mode, status, total tokens          |
 | `events` table      | Ordered events with kind, call ID, observation version, JSON payload       |
 
@@ -101,6 +124,17 @@ Key events:
 - `response`: token usage and latency per model call.
 - `observation_sent`: what the model received.
 - `tool_result`, `batch_action`: action outcomes.
+
+Each snapshot holds every captured element, including hidden ones and geometry, plus the raw accessibility tree and raw DOM snapshot. Password input values are blanked. Load saved states to rebuild any representation without a browser:
+
+```python
+from src.ops.snapshots import load_run
+from src.representation.observations import AdaptiveObservations
+
+layer = AdaptiveObservations()
+for snapshot in load_run("runs/<run-folder>"):
+    print(layer.prepare(snapshot).data["level"])
+```
 
 Inspect runs with:
 

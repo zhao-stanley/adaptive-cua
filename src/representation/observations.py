@@ -2,7 +2,7 @@
 
 import base64
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from src.browser.models import BrowserSnapshot
 from src.policy.adaptive import AdaptivePolicy
@@ -20,12 +20,21 @@ from src.representation.visual import (
 class PreparedObservation:
     data: dict
     images: list[bytes]
+    # Large text blocks (raw DOM, accessibility tree) sent after the JSON header, unescaped.
+    texts: list[str] = field(default_factory=list)
+
+    def header(self) -> str:
+        return json.dumps(self.data, ensure_ascii=False, separators=(",", ":"))
 
     def content(self) -> list[dict]:
-        return [{"type": "input_text", "text": json.dumps(self.data, ensure_ascii=False, separators=(",", ":"))}] + [
-            {"type": "input_image", "image_url": "data:image/png;base64," + base64.b64encode(png).decode()}
-            for png in self.images
-        ]
+        return (
+            [{"type": "input_text", "text": self.header()}]
+            + [{"type": "input_text", "text": text} for text in self.texts]
+            + [
+                {"type": "input_image", "image_url": "data:image/png;base64," + base64.b64encode(png).decode()}
+                for png in self.images
+            ]
+        )
 
 
 class AdaptiveObservations:

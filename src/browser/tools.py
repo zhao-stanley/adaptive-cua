@@ -32,6 +32,9 @@ TOOL_ARGUMENTS = {
     "click_at": ({"x": (int, float), "y": (int, float)}, {}),
     "drag": ({"element_id": str, "target_element_id": str}, {}),
     "scroll": ({"direction": str}, {"amount": (int, float), "element_id": str}),
+    # Coordinate-only input for the screenshot baseline, which has no element IDs.
+    "type_keys": ({"text": str}, {}),
+    "drag_at": ({"x": (int, float), "y": (int, float), "target_x": (int, float), "target_y": (int, float)}, {}),
 }
 
 
@@ -292,7 +295,8 @@ class BrowserTools:
                 emit_step({"index": index, "action": action, "status": "started", "executed": None})
                 attempted = True
                 key = "text" if action["action"] == "type_text" else "value"
-                self._perform(action["action"], {"element_id": action["element_id"], key: action["value"]})
+                selected = self._perform(action["action"], {"element_id": action["element_id"], key: action["value"]})
+                expected = selected if action["action"] == "select_option" else action["value"]
                 completed = {"index": index, "action": action, "status": "ok", "executed": True}
                 steps.append(completed)
                 emit_step(completed)
@@ -300,7 +304,7 @@ class BrowserTools:
                 # Verify the entered value before moving on, including JS input/change side effects.
                 _, _, backend, _ = self._targets[action["element_id"]]
                 info = self._on_node(self._client(page), backend, GEOMETRY)
-                if not info or info["type"] == "password" or info["value"] != action["value"]:
+                if not info or info["type"] == "password" or info["value"] != expected:
                     raise TargetError("Field value could not be verified; inspect before continuing.")
             return ActionResult("ok", self.observe(), executed=True, steps=steps)
         except (TargetError, ValueError, Error) as exc:
@@ -353,24 +357,40 @@ class BrowserTools:
             else:
                 if info["tag"] != "select":
                     raise TargetError("Target is not a native select element.")
+                # Match the option value first, then its visible label (the accessibility tree
+                # exposes labels only). Returns the value actually selected.
                 selected = self._on_node(
                     self._client(page),
                     backend,
                     """function(value) {
-                    const option = Array.from(this.options).find(o => o.value === value);
-                    if (!option || option.disabled || option.parentElement.disabled) return false;
-                    this.value = value;
+                    const options = Array.from(this.options);
+                    const option = options.find(o => o.value === value)
+                        || options.find(o => o.label.trim() === value.trim());
+                    if (!option || option.disabled || option.parentElement.disabled) return null;
+                    this.value = option.value;
                     this.dispatchEvent(new Event('input', {bubbles:true}));
                     this.dispatchEvent(new Event('change', {bubbles:true}));
-                    return true;
+                    return option.value;
                 }""",
                     [args["value"]],
                 )
-                if not selected:
-                    raise TargetError("No enabled option with that value.")
+                if selected is None:
+                    raise TargetError("No enabled option with that value or label.")
+                return selected
         elif name == "click_at":
             self._point(args["x"], args["y"])
             page.mouse.click(args["x"], args["y"])
+        elif name == "type_keys":
+            page.keyboard.type(args["text"])
+        elif name == "drag_at":
+            self._point(args["x"], args["y"])
+            self._point(args["target_x"], args["target_y"])
+            page.mouse.move(args["x"], args["y"])
+            page.mouse.down()
+            try:
+                page.mouse.move(args["target_x"], args["target_y"], steps=10)
+            finally:
+                page.mouse.up()
         elif name == "drag":
             _, source = self._target(args["element_id"])
             _, target = self._target(args["target_element_id"])

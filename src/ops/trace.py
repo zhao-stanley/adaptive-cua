@@ -8,6 +8,7 @@ from uuid import uuid4
 from src.agent.observation import observation_data
 from src.browser.models import BrowserSnapshot
 from src.ops.database import RunDatabase
+from src.ops.snapshots import save_snapshot
 
 
 class RunTrace:
@@ -34,9 +35,11 @@ class RunTrace:
         self.snapshots += 1
         filename = f"observation-{self.snapshots:04d}.png"
         (self.path / filename).write_bytes(snapshot.screenshot)
-        self.event("observation", screenshot=filename, **observation_data(snapshot))
+        snapshot_file = f"snapshot-{self.snapshots:04d}.json.gz"
+        save_snapshot(self.path / snapshot_file, snapshot, filename)
+        self.event("observation", screenshot=filename, snapshot=snapshot_file, **observation_data(snapshot))
         if prepared is not None:
-            text = json.dumps(prepared.data, ensure_ascii=False, separators=(",", ":"))
+            text = prepared.header() + "".join(prepared.texts)
             image_files = []
             for index, png in enumerate(prepared.images):
                 image_file = f"sent-{self.snapshots:04d}-{index:02d}.png"
