@@ -55,7 +55,9 @@ def test_each_mode_offers_only_tools_its_observations_support():
     names = {mode: {schema["name"] for schema in schemas_for(mode)} for mode in OBSERVATION_MODES}
     # The adaptive tool set is unchanged by the new baselines.
     assert names["adaptive"] == {schema["name"] for schema in TOOL_SCHEMAS}
-    assert not {"type_keys", "drag_at"} & names["adaptive"]
+    # Coordinate drags reach visual targets with no element IDs, such as puzzle pieces.
+    assert "drag_at" in names["adaptive"]
+    assert "type_keys" not in names["adaptive"]
     assert names["full"] == names["adaptive"]
     assert {"click_at", "type_keys", "drag_at"} <= names["screenshot"]
     assert not {"click", "type_text", "select_option", "drag", "fill_form"} & names["screenshot"]

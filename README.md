@@ -102,7 +102,7 @@ Focusing a field, typing a value it already holds, and key presses are not count
 
 ### Memory
 
-History keeps tool calls, results, and reasoning. When the last reported context size reaches `compact_after_tokens`, the agent compacts it with   between tool calls. It then supplies a fresh full structure and only the images currently needed, and resets delta and image references. Compaction tokens count toward the task budget.
+History keeps tool calls, results, and reasoning. When the last reported context size reaches `compact_after_tokens`, the agent compacts it with   between tool calls. It then supplies a fresh full structure and only the images currently needed, and resets delta and image references. Compaction calls count toward the task's spending cap (`max_cost_usd`, priced in `src/agent/pricing.py`).
 
 Memory lasts only for the current session and does not persist across different task runs.
 
@@ -142,3 +142,33 @@ Inspect runs with:
 uv run python -m src.ops                  # list runs
 uv run python -m src.ops --run RUN_ID     # events for one run
 ```
+
+## Evaluation
+
+`src/eval/` runs benchmark tasks under each observation condition and grades the final browser state independently of the agent's own `finish` claim.
+
+- **Tasks:** `src/eval/tasks/osworld_v1/` holds 8 OSWorld 1.0 Chrome tasks plus 7 backups; the backups are mostly sites that blocked automation in the pilots (see `pilot_notes` in the manifest), copied unmodified from OSWorld commit `98c0c70` (Apache-2.0). All of them use live websites. `src/eval/tasks/local/` holds the demo as a smoke test.
+- **Grading:** OSWorld's metric functions, copied in `osworld_metrics.py`, applied to our own readers of the live page. Declaring a task blocked scores 0, as with OSWorld's `FAIL` action. Eval runs have no user, so `ask_user` gets a fixed answer telling the agent to proceed with its best judgment, and the task continues within the same budget.
+- **Budgets:** set per benchmark in each `manifest.json`. OSWorld 1.0 runs get 30 steps and 15 minutes. A $15 spending cap per run only guards against runaway runs: a run that hits it ends with status `over_budget`, is marked `aborted`, and is left out of the scores (the report counts these per condition) and not retried.
+
+```bash
+uv run eval run --sweep smoke --benchmark local --conditions adaptive
+uv run eval run --sweep pilot --conditions ax_tree --tasks 6c4c23a1 f79439ad
+uv run eval run --sweep main --trials 3      # 8 tasks x adaptive, full, ax_tree, screenshot
+uv run eval report --sweep main
+```
+
+### OSWorld 2.0
+
+`src/eval/tasks/osworld_v2/manifest.json` pins four browser-only OSWorld 2.0 tasks (release `osworld-v2.1`): `038` CloudCRM lead triage from TeamChat and MailHub rules, `073` reviewer assignment across TeamChat, MailHub and ReviewSphere, `070` AWS billing anomaly (its chat summary is graded by an LLM judge), and `021` Eventix ticket booking (the card image opens as a browser tab). The manifest's `adaptations` and `dropped` notes record every deviation from OSWorld. The task files and assets are gated on Hugging Face, so they are downloaded into `.cache/osworld_v2/` (git-ignored) and never committed. Each task's own `setup()` and `evaluate()` run unchanged; `src/eval/osworld_v2.py` supplies stand-ins for the few OSWorld helpers they call, backed by our browser and the sites' `/api/state` endpoint. Graders give partial credit (038 and 073), and only a score of 1 counts as a success. Runs get 300 steps, 2 hours and a $150 spending cap.
+
+```bash
+uv run hf auth login                       # token with access to the gated OSWorld 2.0 datasets
+uv run eval fetch --benchmark osworld_v2   # task files, assets and the five OSWorld-web sites
+docker compose -p osworld-web -f .cache/osworld_v2/osworld-web/docker-compose.eval.yml up -d --build
+uv run eval run --sweep v2 --benchmark osworld_v2
+```
+
+The sites are served at `http://<site>.localhost`. Set `WEBSITE_HOST_SUFFIX` if they run elsewhere. If a site is down, setup or grading raises, and the run is recorded as crashed and retried rather than scored 0.
+
+Results go to `runs/eval/<sweep>/results.jsonl`, with traces under `runs/eval/<sweep>/runs/`. Rerunning the same command resumes a sweep and retries crashed runs. `report` writes `metrics.csv` (one row per run) and `summary.csv` (one row per condition), and prints a per-task comparison.

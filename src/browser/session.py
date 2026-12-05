@@ -2,6 +2,10 @@
 
 from playwright.sync_api import Browser, BrowserContext, Page, Playwright, sync_playwright
 
+# Fixed so sites render the same language and relative-date graders agree with what the page shows.
+LOCALE = "en-US"
+TIMEZONE = "America/New_York"
+
 
 class BrowserSession:
     def __init__(self, *, headless: bool = False):
@@ -31,7 +35,11 @@ class BrowserSession:
         try:
             self._playwright = sync_playwright().start()
             self.browser = self._playwright.chromium.launch(headless=self.headless, handle_sigint=False)
-            self.context = self.browser.new_context(viewport={"width": 1280, "height": 720})
+            self.context = self.browser.new_context(
+                viewport={"width": 1280, "height": 720},
+                locale=LOCALE,
+                timezone_id=TIMEZONE,
+            )
             self.context.set_default_timeout(5000)
             self.context.set_default_navigation_timeout(10000)
             self.page = self.context.new_page()

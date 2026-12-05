@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from src.agent.config import AgentConfig
 from src.agent.model import ModelError, OpenAIModel
+from src.agent.pricing import usage_cost
 from src.agent.tools import parse_arguments
 from src.browser.session import BrowserSession
 from src.ops.trace import RunTrace
@@ -62,6 +63,7 @@ class Agent:
         self.config = config
         self.history: list[dict] = []
         self.total_tokens = 0
+        self.total_cost = 0.0
         self.context_tokens = 0
         self.compaction_floor = 0
         self.compaction_rebase_pending = False
@@ -91,17 +93,31 @@ class Agent:
         calls = [item for item in self.history if item.get("type") == "function_call"]
         return [call for call in calls if call["call_id"] not in answered]
 
-    def _out_of_budget(self, deadline: float) -> bool:
+    def _over_cost(self) -> bool:
         """
-        Check whether the task has used up its time or token budget.
+        Check whether the task has reached its spending cap.
+
+        Returns:
+            True if the dollar cost so far is at or above max_cost_usd.
+        """
+        return self.total_cost >= self.config.max_cost_usd
+
+    def _budget_outcome(self, deadline: float, where: str) -> AgentOutcome | None:
+        """
+        Stop the task if it is past its deadline or spending cap.
 
         Params:
             deadline: time.monotonic() value at which the task must stop.
+            where: Short phrase saying when the limit was hit, for the message.
 
         Returns:
-            True if the deadline has passed or the token limit is reached.
+            An "over_budget" outcome for the spending cap, a "limit" outcome for the deadline, or None.
         """
-        return time.monotonic() >= deadline or self.total_tokens >= self.config.max_tokens
+        if self._over_cost():
+            return AgentOutcome("over_budget", f"Spending cap reached {where}. Browser remains open.")
+        if time.monotonic() >= deadline:
+            return AgentOutcome("limit", f"Time limit reached {where}. Browser remains open.")
+        return None
 
     def _repair_pending_calls(self):
         """Keep history valid if interruption happens between response and tool output."""
@@ -137,6 +153,9 @@ class Agent:
             self._output(call, {"status": "invalid_arguments", "error": str(exc), "executed": False})
             return None
         name = call["name"]
+        if name == "ask_user" and self.config.ask_user_reply is not None:
+            self._output(call, {"status": "answered", "answer": self.config.ask_user_reply})
+            return None
         if name == "ask_user":
             self._output(call, {"status": "awaiting_user"})
             return AgentOutcome("awaiting_user", args["question"])
@@ -209,6 +228,7 @@ class Agent:
             return
         usage = compacted.get("usage") or {}
         self.total_tokens += usage.get("total_tokens", 0)
+        self.total_cost += usage_cost(usage)
         output = compacted.get("output")
         if not isinstance(output, list) or not output or not any(i.get("type") == "compaction" for i in output):
             self.compaction_disabled = True
@@ -242,8 +262,8 @@ class Agent:
     def _run(self, message: str, emit: Callable[[str], None]) -> AgentOutcome:
         deadline = time.monotonic() + self.config.max_seconds
         self.deadline = deadline
-        if self.total_tokens >= self.config.max_tokens:
-            return AgentOutcome("limit", "Task token limit reached. Use /new to start a fresh task.")
+        if self._over_cost():
+            return AgentOutcome("over_budget", "Task spending cap reached. Use /new to start a fresh task.")
         self.trace.event("user", message=message)
         initial = self.session.tools.execute("observe")
         if initial.observation is None:
@@ -258,23 +278,24 @@ class Agent:
             }
         )
         for step in range(1, self.config.max_steps + 1):
-            if self._out_of_budget(deadline):
-                return AgentOutcome(
-                    "limit", "Execution limit reached. Browser remains open; inspect it before continuing."
-                )
+            stop = self._budget_outcome(deadline, "before the next model request")
+            if stop is not None:
+                return stop
             self._compact_if_needed(deadline, emit)
-            if self._out_of_budget(deadline):
-                return AgentOutcome("limit", "Execution limit reached during compaction. Browser remains open.")
+            stop = self._budget_outcome(deadline, "during compaction")
+            if stop is not None:
+                return stop
             remaining = deadline - time.monotonic()
             emit(f"[model] Step {step}/{self.config.max_steps}")
             started = time.monotonic()
             response = self.model.respond(
                 self.history,
                 timeout=min(self.config.api_timeout, remaining),
-                max_output_tokens=min(self.config.max_output_tokens, self.config.max_tokens - self.total_tokens),
+                max_output_tokens=self.config.max_output_tokens,
             )
             usage = response.get("usage") or {}
             self.total_tokens += usage.get("total_tokens", 0)
+            self.total_cost += usage_cost(usage)
             self.context_tokens = usage.get("input_tokens", 0) + usage.get("output_tokens", 0)
             if self.compaction_rebase_pending:
                 self.compaction_floor = max(
@@ -283,7 +304,8 @@ class Agent:
                 )
                 self.compaction_rebase_pending = False
             emit(
-                f"[tokens] Context {self.context_tokens:,}; cumulative {self.total_tokens:,}/{self.config.max_tokens:,}"
+                f"[tokens] Context {self.context_tokens:,}; cumulative {self.total_tokens:,}; "
+                f"cost ${self.total_cost:.2f}/${self.config.max_cost_usd:.2f}"
             )
             outputs = response.get("output", [])
             calls = [item for item in outputs if item.get("type") == "function_call"]
@@ -294,6 +316,7 @@ class Agent:
                 status=response.get("status"),
                 usage=usage,
                 total_tokens=self.total_tokens,
+                total_cost_usd=self.total_cost,
                 latency_seconds=time.monotonic() - started,
                 text=text,
                 calls=calls,
@@ -320,9 +343,10 @@ class Agent:
                     )
                 continue
             call = calls[0]
-            if self._out_of_budget(deadline):
-                self._output(call, {"status": "cancelled", "error": "Execution limit reached.", "executed": False})
-                return AgentOutcome("limit", "Execution limit reached before the next action. Browser remains open.")
+            stop = self._budget_outcome(deadline, "before the next action")
+            if stop is not None:
+                self._output(call, {"status": "cancelled", "error": stop.message, "executed": False})
+                return stop
             history_size = len(self.history)
             try:
                 outcome = self._dispatch(call, emit)

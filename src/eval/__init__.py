@@ -1,11 +1,8 @@
-"""Experiments: conditions, tasks, metrics, and analysis (proposal section 4).
+"""Evaluation pipeline: run benchmark tasks under each observation condition and compare them.
 
-To build:
-- The five conditions from section 4.2 behind one interface.
-- Task loading and success checks for the chosen benchmark.
-- Per-step logs (tokens, actions, observation levels, latency) and the metrics
-  from section 4.3.
-- Saved browser state per step, for the step-level analysis in section 4.4.
-
-To decide as a team: see docs/decisions.md, "Evaluation".
+- tasks.py loads benchmark manifests from tasks/ and rejects anything the pipeline cannot run.
+- setup.py opens each task's start tabs, serving local sites when needed.
+- grading.py scores the final browser state with OSWorld's metrics (osworld_metrics.py).
+- runner.py runs task x condition x trial sweeps and appends results.jsonl.
+- metrics.py turns results and trace events into the report's cost and accuracy metrics.
 """

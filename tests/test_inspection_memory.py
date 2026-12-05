@@ -84,7 +84,7 @@ class CompactModel(ScriptedModel):
         assert kwargs["timeout"] > 0
         if self.fail:
             raise ModelError("Failed")
-        return dict(output=copy.deepcopy(self.window), usage=dict(total_tokens=self.tokens))
+        return dict(output=copy.deepcopy(self.window), usage=dict(input_tokens=self.tokens, total_tokens=self.tokens))
 
 
 def high_response(*outputs):
@@ -122,8 +122,9 @@ def test_compaction_failure_keeps_history_and_disables_retries(tmp_path):
 
 def test_compaction_usage_stops_next_model_request(tmp_path):
     model = CompactModel(high_response(call("observe", {})), tokens=100)
-    agent = make_agent(tmp_path, model, compact_after_tokens=100, max_tokens=200)
-    assert agent.run("Goal", emit=lambda _: None).status == "limit"
+    # The response costs $0.0015 and the compaction $0.001, crossing the $0.002 cap.
+    agent = make_agent(tmp_path, model, compact_after_tokens=100, max_cost_usd=0.002)
+    assert agent.run("Goal", emit=lambda _: None).status == "over_budget"
     assert len(model.requests) == 1
     assert agent.total_tokens == 210
 

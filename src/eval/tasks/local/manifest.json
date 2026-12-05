@@ -1,0 +1,12 @@
+{
+  "source": "Local tasks served from this repository",
+  "timezone": "America/New_York",
+  "budget": {
+    "max_steps": 30,
+    "max_cost_usd": 15.0,
+    "max_seconds": 900
+  },
+  "tasks": [
+    "demo-prior-auth"
+  ]
+}

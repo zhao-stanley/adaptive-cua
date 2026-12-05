@@ -121,6 +121,7 @@ class OpenAIModel:
                 input=history,
                 tools=list(schemas_for(self.config.observation_mode)),
                 parallel_tool_calls=False,
+                reasoning={"effort": self.config.reasoning_effort},
                 store=False,
                 include=["reasoning.encrypted_content"],
                 max_output_tokens=max_output_tokens,

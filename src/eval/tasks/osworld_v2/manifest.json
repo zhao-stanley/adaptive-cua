@@ -1,0 +1,46 @@
+{
+  "format": "osworld_v2",
+  "source": "https://github.com/xlang-ai/OSWorld-V2 release osworld-v2.1 (benchmark_releases/osworld-v2.1.json)",
+  "license": "Task files and assets are gated on Hugging Face; they are downloaded by `eval fetch` into .cache/ and must not be committed.",
+  "tasks_repo": {
+    "id": "xlangai/osworld_v2_tasks",
+    "commit": "0a1aadad95aa79b00b3783e717d865089ab06e26"
+  },
+  "assets_repo": {
+    "id": "xlangai/osworld_v2_assets_gated",
+    "commit": "384b3834faba5700a7b589e6cc181490c9808949"
+  },
+  "sites_repo": {
+    "url": "https://github.com/Task-Web/OSWorld-web.git",
+    "tag": "osworld-v2.1"
+  },
+  "sites": [
+    "cloudcrm_web",
+    "teamchat_web",
+    "mailhub_web",
+    "reviewsphere_web",
+    "eventix_web",
+    "awsconsole_web"
+  ],
+  "timezone": "America/New_York",
+  "budget": {
+    "max_steps": 300,
+    "max_seconds": 7200,
+    "max_cost_usd": 150.0
+  },
+  "tasks": [
+    "038",
+    "073",
+    "070",
+    "021"
+  ],
+  "backups": [],
+  "adaptations": {
+    "021": "The credit card image setup puts on the desktop is opened as the first browser tab instead. Known upstream issue: the chat names Dec 30, 2025 while setup shifts the site's dates to the current week.",
+    "070": "Its LLM judge for the TeamChat summary calls OpenAI with OSWorld's default model (gpt-4o, or OSWORLD_EVAL_MODEL)."
+  },
+  "dropped": {
+    "100": "Slide puzzle: the site's disable-devtool check flags Playwright's DevTools-protocol control as open developer tools, and grading scores that 0.",
+    "052": "TravelHub booking: the site's disable-devtool check redirects to google.com when Playwright's DevTools-protocol control is detected, so the task cannot be attempted."
+  }
+}

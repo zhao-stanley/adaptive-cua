@@ -32,10 +32,12 @@ _COMMON = {"observe", "list_tabs", "navigate", "back", "press_key", "scroll", "n
 _COMMON |= {"ask_user", "finish"}
 _ELEMENT = {"click", "type_text", "select_option", "drag", "fill_form"}
 _DETAIL = {"request_observation", "inspect_region"}
+# Pointer actions on pixels, for visual targets with no element IDs; modes that send a screenshot get them.
+_COORDINATE = {"click_at", "drag_at"}
 MODE_TOOLS = {
-    "adaptive": _COMMON | _ELEMENT | _DETAIL | {"click_at"},
-    "full": _COMMON | _ELEMENT | _DETAIL | {"click_at"},
-    "combined": _COMMON | _ELEMENT | {"click_at"},
+    "adaptive": _COMMON | _ELEMENT | _DETAIL | _COORDINATE,
+    "full": _COMMON | _ELEMENT | _DETAIL | _COORDINATE,
+    "combined": _COMMON | _ELEMENT | _COORDINATE,
     "ax_tree": _COMMON | _ELEMENT,
     "dom": _COMMON | _ELEMENT,
     "screenshot": _COMMON | {"click_at", "type_keys", "drag_at"},

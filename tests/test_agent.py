@@ -41,7 +41,8 @@ def call(name, arguments, call_id="c1"):
 
 
 def response(*outputs, status="completed", tokens=10):
-    return {"id": "r1", "status": status, "output": list(outputs), "usage": {"total_tokens": tokens}}
+    usage = {"input_tokens": tokens, "output_tokens": 0, "total_tokens": tokens}
+    return {"id": "r1", "status": status, "output": list(outputs), "usage": usage}
 
 
 def latest_observation(history):
@@ -191,14 +192,29 @@ def test_interrupted_action_is_paired_and_never_replayed(tmp_path):
     assert "interrupted" in json.dumps(model.requests[1])
 
 
-@pytest.mark.parametrize("limits,steps", [({"max_steps": 1}, 1), ({"max_tokens": 5}, 0)])
-def test_limits_stop_before_extra_actions(tmp_path, limits, steps):
+# One 10-token response costs $0.0001, so a $0.00005 cap is spent before its action runs.
+@pytest.mark.parametrize(
+    "limits,steps,status",
+    [({"max_steps": 1}, 1, "limit"), ({"max_cost_usd": 0.00005}, 0, "over_budget")],
+)
+def test_limits_stop_before_extra_actions(tmp_path, limits, steps, status):
     model = ScriptedModel(response(call("click", {"element_id": "e1", "observation_version": 1})))
     agent = make_agent(tmp_path, model, **limits)
-    assert agent.run("Task", emit=lambda _: None).status == "limit"
+    assert agent.run("Task", emit=lambda _: None).status == status
     assert [c.args[0] for c in agent.session.tools.execute.call_args_list].count("click") == steps
     assert len(model.requests) == 1
     assert any(i.get("type") == "function_call_output" for i in agent.history)
+
+
+def test_ask_user_reply_answers_and_continues_the_task(tmp_path):
+    model = ScriptedModel(
+        response(call("ask_user", {"question": "Which dates?"})),
+        response(call("finish", {"status": "completed", "message": "Done."}, call_id="c2")),
+    )
+    agent = make_agent(tmp_path, model, ask_user_reply="Use your best judgment.")
+    assert agent.run("Task", emit=lambda _: None).status == "completed"
+    answer = next(item for item in model.requests[1] if item.get("call_id") == "c1" and "output" in item)
+    assert "Use your best judgment." in json.dumps(answer["output"])
 
 
 def test_deadline_stops_before_request(tmp_path, monkeypatch):
